@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>有效日期掃描器</title>
+<style>
+:root{color-scheme:dark;--bg:#111;--ink:#f2f2f2;--acc:#ff4a1c;--ok:#27c26a;--line:#333}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{padding:12px 16px}
+h1{margin:0;font-size:22px}
+h2{font-size:18px;margin:20px 0 6px}
+.cam{position:relative;background:#000;aspect-ratio:3/4;max-height:62vh;margin:0 auto;overflow:hidden}
+video,#freeze{width:100%;height:100%;object-fit:cover;display:block}
+#freeze{position:absolute;inset:0;display:none}
+.box{position:absolute;left:10%;right:10%;top:40%;height:20%;border:3px solid #fff;border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+.hit .box{border-color:var(--ok)}
+#status{position:absolute;left:0;right:0;bottom:0;padding:10px 14px;background:rgba(0,0,0,.65);font-size:15px}
+.hit #status{background:var(--ok);color:#000;font-weight:700;font-size:18px}
+main{padding:12px 16px 40px;max-width:640px;margin:0 auto}
+label{display:block;margin:8px 0 4px;font-size:14px;opacity:.8}
+input[type=text],input[type=password],input[type=number],select{width:100%;font-size:16px;padding:10px;border-radius:8px;border:1px solid #555;background:#222;color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button{flex:1;min-height:48px;font-size:16px;border:0;border-radius:10px;background:#333;color:var(--ink)}
+button.main{background:var(--acc);color:#fff;font-weight:700}
+button.sm{flex:none;min-height:40px;padding:0 14px;font-size:14px}
+#raw{font-size:13px;opacity:.7;word-break:break-all;min-height:1.5em;white-space:pre-wrap}
+#shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+#shots figure{margin:0}#shots img{width:100%;border-radius:8px}
+#shots figcaption{font-size:13px}
+.fmt{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.fmt input{width:22px;height:22px;flex:none}
+.fmt b{font-family:ui-monospace,monospace;font-weight:600}
+.fmt span{font-size:13px;opacity:.65;flex:1}
+.fmt button{flex:none;min-height:36px;padding:0 12px;font-size:13px}
+.hint{font-size:13px;opacity:.65}
+.chk{display:flex;align-items:center;gap:8px;margin:0;font-size:15px;opacity:1}.chk input{width:22px;height:22px}
+.ai{background:#1c1c1c;border-radius:12px;padding:4px 14px 12px;margin-top:16px}
+.hint a{color:inherit}
+</style>
+</head>
+<body>
+<header><h1>有效日期掃描器</h1><div class="hint">把有效日期對準框內，掃到目標年份會自動停住並拍下來</div></header>
+<div class="cam" id="cam">
+  <video id="v" playsinline muted></video>
+  <canvas id="freeze"></canvas>
+  <div class="box"></div>
+  <div id="status">點「開始掃描」</div>
+</div>
+<main>
+  <label for="targets">目標年份（逗號分隔，可寫年月，如 2026, 2027, 2026-03）</label>
+  <input type="text" id="targets" value="2026, 2027">
+  <div class="row">
+    <button class="main" id="start">開始掃描</button>
+    <button id="resume" disabled>繼續掃描</button>
+  </div>
+  <div class="row"><button id="askai" disabled>AI 看這張</button><button id="upload">用照片測試</button><input type="file" id="file" accept="image/*" hidden></div>
+  <p id="raw"></p>
+
+  <section class="ai">
+    <h2>AI 辨識（Google Gemini）</h2>
+    <p class="hint">本機讀不出來的噴碼字，交給 Gemini 看。金鑰到 <a href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</a> 用 Google 帳號免費申請，只會存在這支手機上。</p>
+    <label for="gkey">Gemini API 金鑰</label>
+    <input type="password" id="gkey" autocomplete="off" spellcheck="false" placeholder="貼上 AIza 開頭的金鑰">
+    <div class="row">
+      <button class="sm" id="gtest">測試連線</button>
+      <button class="sm" id="gshow">顯示金鑰</button>
+      <label class="chk"><input type="checkbox" id="aion"> 掃描時使用 AI</label>
+    </div>
+    <label for="gmodel">模型（測試連線後會列出可用的）</label>
+    <select id="gmodel"><option value="gemini-2.5-flash">gemini-2.5-flash</option></select>
+    <label for="aiint">每隔幾秒問一次 AI（免費額度每分鐘有次數上限，建議 5 秒以上）</label>
+    <input type="number" id="aiint" value="5" min="2" max="60">
+    <p class="hint" id="gmsg"></p>
+  </section>
+
+  <h2>已截取</h2>
+  <div id="shots"><p class="hint">還沒有</p></div>
+
+  <h2>日期格式</h2>
+  <p class="hint">Y＝年、M＝月、D＝日、MMM＝英文月份、YYY＝民國年。中間的符號代表任何分隔（. / - 空格）。標了 MFG／製造的日期會自動略過；沒標示時，取最晚的那個當有效日期。</p>
+  <div id="fmts"></div>
+  <label for="newfmt">新增格式</label>
+  <div class="row" style="margin-top:0">
+    <input type="text" id="newfmt" placeholder="例如 YY.MM.DD 或 DD MMM YY" style="flex:1">
+    <button class="sm" id="addfmt">新增</button>
+  </div>
+  <p class="hint" id="fmterr"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+// PARSER START
+const MON = {JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+const DEFAULT_FORMATS = [
+  {t:'YYYY.MM.DD', on:true,  note:'2026.12.22、2026/12/22'},
+  {t:'YYYYMMDD',   on:true,  note:'20261225有效、G20261104'},
+  {t:'DD.MM.YYYY', on:true,  note:'EXP:21.08.2026'},
+  {t:'YYYY.MM',    on:true,  note:'2027.03'},
+  {t:'MM.YYYY',    on:true,  note:'MFG 10 2023、03/2027'},
+  {t:'DD MMM YYYY',on:true,  note:'15 MAR 2027'},
+  {t:'MMM YYYY',   on:true,  note:'MAR 2027'},
+  {t:'YYY.MM.DD',  on:true,  note:'民國 115.03.15'},
+  {t:'YY.MM.DD',   on:false, note:'27.03.15（兩位數年份，較易誤判）'},
+  {t:'MM.DD.YYYY', on:false, note:'12/31/2026（美式）'},
+];
+const TOKENS = [['YYYY','Y4'],['YYY','Y3'],['MMM','MN'],['YY','Y2'],['MM','M'],['DD','D']];
+const SEP = '[\\s./\\-:,_年月]{1,3}';
+
+function compile(t) {
+  t = t.trim().toUpperCase();
+  const compact = /^[YMD]+$/.test(t);
+  const pat = {Y4:'(\\d{4})', Y3:'(1\\d{2})', Y2:'(\\d{2})', MN:'([A-Z]{3})',
+               M: compact ? '(\\d{2})' : '(\\d{1,2})', D: compact ? '(\\d{2})' : '(\\d{1,2})'};
+  let src = '', groups = [], i = 0;
+  while (i < t.length) {
+    const tk = TOKENS.find(([k]) => t.startsWith(k, i));
+    if (tk) { src += pat[tk[1]]; groups.push(tk[1]); i += tk[0].length; continue; }
+    while (i < t.length && !TOKENS.some(([k]) => t.startsWith(k, i))) i++;
+    src += SEP;
+  }
+  const kinds = groups.map(g => g[0]);
+  if (!kinds.includes('Y') || !kinds.includes('M')) throw new Error('格式至少要有年和月');
+  // 前面不能緊貼數字；緊湊格式（如 20261225）後面允許雜訊，因為「有效」常被誤讀成數字
+  return { t, groups, re: new RegExp('(?<!\\d)' + src + (compact ? '' : '(?!\\d)'), 'g') };
+}
+
+function labelAt(text, idx) {
+  const before = text.slice(Math.max(0, idx - 14), idx).toUpperCase();
+  let best = null, pos = -1;
+  for (const [re, lab] of [[/MFG|MFD|PROD|PRD|製造|生產/g, 'mfg'], [/EXP|BB|BEST|USE|有效|保存|賞味|期限/g, 'exp']])
+    for (const m of before.matchAll(re)) if (m.index > pos) { pos = m.index; best = lab; }
+  return best;
+}
+
+function findDates(text, formats) {
+  const up = text.toUpperCase(), found = [];
+  for (const f of formats) {
+    f.re.lastIndex = 0;
+    for (const m of up.matchAll(f.re)) {
+      let y, mo, d = null;
+      f.groups.forEach((g, k) => {
+        const v = m[k + 1];
+        if (g === 'Y4') y = +v; else if (g === 'Y3') y = +v + 1911; else if (g === 'Y2') y = 2000 + +v;
+        else if (g === 'MN') mo = MON[v]; else if (g === 'M') mo = +v; else if (g === 'D') d = +v;
+      });
+      if (!(y >= 2000 && y <= 2099 && mo >= 1 && mo <= 12 && (d === null || (d >= 1 && d <= 31)))) continue;
+      found.push({ y, m: mo, d, raw: m[0], start: m.index, end: m.index + m[0].length, label: labelAt(up, m.index), fmt: f.t });
+    }
+  }
+  // 同一段文字被好幾種格式命中時，保留最長的那個
+  found.sort((a, b) => (b.end - b.start) - (a.end - a.start));
+  const kept = [];
+  for (const c of found) if (!kept.some(k => c.start < k.end && k.start < c.end)) kept.push(c);
+  return kept.sort((a, b) => a.start - b.start);
+}
+
+const val = x => x.y * 10000 + x.m * 100 + (x.d || 0);
+function pickExpiry(dates) {
+  const exp = dates.filter(x => x.label === 'exp');
+  const pool = exp.length ? exp : dates.filter(x => x.label !== 'mfg');
+  return pool.length ? pool.reduce((a, b) => val(b) > val(a) ? b : a) : null;
+}
+
+function parseTargets(s) {
+  return s.split(/[,，\s]+/).filter(Boolean).map(t => {
+    const m = t.match(/^(\d{4})(?:\D+(\d{1,2}))?$/);
+    return m ? { y: +m[1], m: m[2] ? +m[2] : null, label: m[1] + '年' + (m[2] ? +m[2] + '月' : '') } : null;
+  }).filter(Boolean);
+}
+const matchTarget = (exp, targets) => exp && targets.find(t => t.y === exp.y && (!t.m || t.m === exp.m));
+const fmtDate = x => x.y + '/' + String(x.m).padStart(2, '0') + (x.d ? '/' + String(x.d).padStart(2, '0') : '');
+
+// 點陣噴碼的字是一顆一顆的點：先把深色點「長胖」連成筆畫，再做局部二值化
+function dotPrep(g, w, h, r) {
+  const tmp = new Uint8ClampedArray(g.length), out = new Uint8ClampedArray(g.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let mn = 255; for (let k = -r; k <= r; k++) { const xx = Math.min(w - 1, Math.max(0, x + k)); const v = g[y * w + xx]; if (v < mn) mn = v; }
+    tmp[y * w + x] = mn;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let mn = 255; for (let k = -r; k <= r; k++) { const yy = Math.min(h - 1, Math.max(0, y + k)); const v = tmp[yy * w + x]; if (v < mn) mn = v; }
+    out[y * w + x] = mn;
+  }
+  const W = w + 1, S = new Float64Array(W * (h + 1));
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += out[y * w + x]; S[(y + 1) * W + x + 1] = S[y * W + x + 1] + row; } }
+  const R = Math.max(8, Math.round(Math.min(w, h) / 8)), res = new Uint8ClampedArray(g.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1), y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1);
+    const mean = (S[y1 * W + x1] - S[y0 * W + x1] - S[y1 * W + x0] + S[y0 * W + x0]) / ((x1 - x0) * (y1 - y0));
+    res[y * w + x] = out[y * w + x] < mean - 25 ? 0 : 255;
+  }
+  return res;
+}
+// PARSER END
+
+{
+const $ = id => document.getElementById(id);
+const v = $('v'), cam = $('cam'), st = $('status'), fz = $('freeze');
+const work = document.createElement('canvas');
+const MODES = ['plain', 'dot2', 'dot4'];
+let worker, running = false, paused = false, busy = false, hits = 0, lastKey = '', frame = 0;
+
+const store = {
+  get(k, d) { try { const s = localStorage.getItem(k); return s ? JSON.parse(s) : d; } catch { return d; } },
+  set(k, x) { try { localStorage.setItem(k, JSON.stringify(x)); } catch {} }
+};
+let formats = store.get('fmts', DEFAULT_FORMATS);
+$('targets').value = store.get('targets', '2026, 2027');
+$('targets').oninput = () => store.set('targets', $('targets').value);
+
+function active() {
+  return formats.filter(f => f.on).map(f => { try { return compile(f.t); } catch { return null; } }).filter(Boolean);
+}
+function renderFormats() {
+  $('fmts').innerHTML = '';
+  formats.forEach((f, i) => {
+    const row = document.createElement('div'); row.className = 'fmt';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = f.on; cb.id = 'fmt' + i;
+    cb.onchange = () => { f.on = cb.checked; store.set('fmts', formats); };
+    const b = document.createElement('b'); b.textContent = f.t;
+    const sp = document.createElement('span'); sp.textContent = f.note || '自訂';
+    row.append(cb, b, sp);
+    if (f.custom) {
+      const del = document.createElement('button'); del.textContent = '刪除';
+      del.onclick = () => { formats.splice(i, 1); store.set('fmts', formats); renderFormats(); };
+      row.append(del);
+    }
+    $('fmts').append(row);
+  });
+}
+$('addfmt').onclick = () => {
+  const t = $('newfmt').value.trim().toUpperCase();
+  try { compile(t); } catch (e) { $('fmterr').textContent = '無法使用：' + e.message; return; }
+  formats.push({ t, on: true, custom: true }); store.set('fmts', formats);
+  $('newfmt').value = ''; $('fmterr').textContent = ''; renderFormats();
+};
+renderFormats();
+
+async function initOCR() {
+  if (worker) return;
+  st.textContent = '正在載入辨識模型…（第一次較慢）';
+  worker = await Tesseract.createWorker('eng');
+  await worker.setParameters({ tessedit_pageseg_mode: '11' });
+}
+
+function prep(src, sx, sy, sw, sh, mode) {
+  const k = Math.min(2.5, 1100 / sw);
+  work.width = Math.round(sw * k); work.height = Math.round(sh * k);
+  const c = work.getContext('2d', { willReadFrequently: true });
+  c.filter = 'grayscale(1) contrast(1.4)';
+  c.drawImage(src, sx, sy, sw, sh, 0, 0, work.width, work.height);
+  c.filter = 'none';
+  if (mode === 'plain') return work;
+  const img = c.getImageData(0, 0, work.width, work.height), d = img.data, g = new Uint8ClampedArray(d.length / 4);
+  for (let i = 0; i < g.length; i++) g[i] = d[i * 4];
+  const r = dotPrep(g, work.width, work.height, mode === 'dot2' ? 2 : 4);
+  for (let i = 0; i < g.length; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = r[i]; }
+  c.putImageData(img, 0, 0);
+  return work;
+}
+
+async function read(src, sx, sy, sw, sh, mode) {
+  const { data } = await worker.recognize(prep(src, sx, sy, sw, sh, mode));
+  const dates = findDates(data.text, active());
+  return { text: data.text.trim(), dates, exp: pickExpiry(dates) };
+}
+
+function describe(r) {
+  let s = '讀到：' + (r.text.replace(/\s+/g, ' ') || '（無）');
+  if (r.dates.length) s += '\n找到日期：' + r.dates.map(x => fmtDate(x) + (x.label === 'mfg' ? '（製造）' : x.label === 'exp' ? '（有效）' : '')).join('、');
+  s += '\n判斷有效日期：' + (r.exp ? fmtDate(r.exp) : r.dates.length ? '只有製造日期' : '—');
+  return s;
+}
+
+function capture(src, w, h, exp, who = '本機') {
+  fz.width = w; fz.height = h;
+  fz.getContext('2d').drawImage(src, 0, 0, w, h);
+  fz.style.display = 'block'; cam.classList.add('hit');
+  st.textContent = '找到了（' + who + '）：有效日期 ' + fmtDate(exp);
+  if ($('shots').querySelector('p')) $('shots').innerHTML = '';
+  const f = document.createElement('figure');
+  const img = new Image(); img.src = fz.toDataURL('image/jpeg', .85);
+  const cap = document.createElement('figcaption');
+  cap.textContent = fmtDate(exp) + ' · ' + who + ' · ' + new Date().toLocaleTimeString();
+  f.append(img, cap); $('shots').prepend(f);
+  navigator.vibrate?.(200);
+  paused = true; $('resume').disabled = false;
+}
+
+// ---------- AI 辨識（Google Gemini）----------
+const GEM = 'https://generativelanguage.googleapis.com/v1beta/';
+const PROMPT = `這是商品包裝的照片。請找出「有效日期」（可能標示為 EXP、BB、Best Before、有效日期、保存期限、賞味期限，也可能只印日期沒有標示）。
+規則：
+- 不要回傳製造日期（MFG、MFD、製造日期、生產日期）。
+- 民國年（例如 115.03.15）請換算成西元年（加 1911）。
+- 兩位數年份當作 20XX 年。
+- 像 G20261104C2 這種批號中間的 8 位數字是「年年年年月月日日」。
+- 日期後面的時間或批號（例如 08:05B）不是日期。
+- 只有製造日期時，found 填 false，kind 填 "mfg"。
+- 看不清楚或沒有日期時，found 填 false，kind 填 "none"。`;
+const SCHEMA = { type: 'OBJECT', required: ['found', 'kind'], properties: {
+  found: { type: 'BOOLEAN' },
+  year: { type: 'INTEGER', nullable: true }, month: { type: 'INTEGER', nullable: true }, day: { type: 'INTEGER', nullable: true },
+  kind: { type: 'STRING', enum: ['exp', 'mfg', 'none'] },
+  raw: { type: 'STRING', description: '包裝上印的日期原文' } } };
+
+let localMsg = '', aiMsg = '', aiBusy = false, aiNext = 0;
+const showRaw = () => { $('raw').textContent = [aiMsg, localMsg].filter(Boolean).join('\n\n'); };
+const key = () => $('gkey').value.trim();
+const aiReady = () => $('aion').checked && !!key();
+
+$('gkey').value = store.get('gkey', '');
+$('aion').checked = store.get('aion', false);
+$('aiint').value = store.get('aiint', 5);
+function setModels(list) {
+  const saved = store.get('gmodel', 'gemini-2.5-flash');
+  $('gmodel').innerHTML = '';
+  for (const m of list) { const o = document.createElement('option'); o.value = o.textContent = m; $('gmodel').append(o); }
+  $('gmodel').value = list.includes(saved) ? saved
+    : (list.find(m => /flash/.test(m) && !/lite|image|tts|live|audio|embed/.test(m)) || list[0]);
+}
+setModels(store.get('gmodels', [store.get('gmodel', 'gemini-2.5-flash')]));
+$('gkey').oninput = () => store.set('gkey', key());
+$('aion').onchange = () => store.set('aion', $('aion').checked);
+$('aiint').oninput = () => store.set('aiint', +$('aiint').value);
+$('gmodel').onchange = () => store.set('gmodel', $('gmodel').value);
+$('gshow').onclick = () => {
+  const k = $('gkey'); k.type = k.type === 'password' ? 'text' : 'password';
+  $('gshow').textContent = k.type === 'password' ? '顯示金鑰' : '隱藏金鑰';
+};
+
+async function gem(path, body) {
+  const r = await fetch(GEM + path, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'x-goog-api-key': key(), 'Content-Type': 'application/json' } : { 'x-goog-api-key': key() },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error?.message || 'HTTP ' + r.status); e.status = r.status; throw e; }
+  return j;
+}
+
+$('gtest').onclick = async () => {
+  if (!key()) { $('gmsg').textContent = '請先貼上金鑰'; return; }
+  $('gmsg').textContent = '連線中…';
+  try {
+    const j = await gem('models?pageSize=200');
+    const list = (j.models || [])
+      .filter(m => m.supportedGenerationMethods?.includes('generateContent') && /^models\/gemini/.test(m.name))
+      .map(m => m.name.replace('models/', ''));
+    if (!list.length) throw new Error('這組金鑰沒有可用的 Gemini 模型');
+    store.set('gmodels', list); setModels(list); store.set('gmodel', $('gmodel').value);
+    $('aion').checked = true; store.set('aion', true);
+    $('gmsg').textContent = '連線成功，找到 ' + list.length + ' 個模型，已開啟 AI 辨識';
+  } catch (e) { $('gmsg').textContent = '連線失敗：' + e.message; }
+};
+
+function snap(src, sx, sy, sw, sh, maxW) {
+  const k = Math.min(1, maxW / sw), c = document.createElement('canvas');
+  c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+  c.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function askAI(canvas) {
+  const data = canvas.toDataURL('image/jpeg', .85).split(',')[1];
+  const j = await gem('models/' + $('gmodel').value + ':generateContent', {
+    contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: 'image/jpeg', data } }] }],
+    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0 }
+  });
+  const txt = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('') || '{}';
+  const r = JSON.parse(txt);
+  const ok = r.found && r.year >= 2000 && r.year <= 2099 && r.month >= 1 && r.month <= 12;
+  return { raw: r.raw || '', kind: r.kind, exp: ok ? { y: r.year, m: r.month, d: r.day >= 1 && r.day <= 31 ? r.day : null } : null };
+}
+const aiText = r => 'AI：' + (r.exp ? '有效日期 ' + fmtDate(r.exp) : r.kind === 'mfg' ? '只看到製造日期' : '沒看到日期') + (r.raw ? '（原文：' + r.raw + '）' : '');
+function aiError(e) {
+  if (e.status === 429) { aiNext = Date.now() + 30000; return 'AI：免費額度暫時用完，30 秒後再試'; }
+  return 'AI 出錯：' + e.message;
+}
+
+async function aiTick(manual) {
+  if (aiBusy || !v.videoWidth || (!manual && (paused || Date.now() < aiNext))) return;
+  aiBusy = true;
+  aiNext = Date.now() + Math.max(2, +$('aiint').value || 5) * 1000;
+  const w = v.videoWidth, h = v.videoHeight;
+  const full = snap(v, 0, 0, w, h, w);
+  // 送給 AI 的範圍比取景框大一點，讓它看得到 EXP／MFG 這類標示
+  const crop = snap(full, 0, h * .3, w, h * .4, 1280);
+  if (manual) st.textContent = 'AI 看這張中…';
+  try {
+    const r = await askAI(crop);
+    aiMsg = aiText(r);
+    const t = matchTarget(r.exp, parseTargets($('targets').value));
+    if (t && (manual || !paused)) capture(full, w, h, r.exp, 'AI');
+    else if (manual) st.textContent = aiMsg;
+  } catch (e) { aiMsg = aiError(e); if (manual) st.textContent = aiMsg; }
+  aiBusy = false; showRaw();
+}
+
+$('askai').onclick = () => {
+  if (!key()) { st.textContent = '請先在下方「AI 辨識」填 Gemini 金鑰'; $('gkey').focus(); return; }
+  aiTick(true);
+};
+
+async function loop() {
+  if (!running) return;
+  if (aiReady()) aiTick(false);
+  if (!paused && !busy && v.videoWidth) {
+    busy = true;
+    try {
+      const w = v.videoWidth, h = v.videoHeight, mode = MODES[frame++ % MODES.length];
+      const r = await read(v, w * .1, h * .4, w * .8, h * .2, mode);
+      localMsg = describe(r); showRaw();
+      const t = matchTarget(r.exp, parseTargets($('targets').value));
+      const key = r.exp ? fmtDate(r.exp) : '';
+      // 連續 2 次讀到同一個有效日期才算數（不同處理模式交替，等於互相確認）
+      if (t) { hits = key === lastKey ? hits + 1 : 1; lastKey = key; } else if (!r.exp) { /* 這次沒讀到，不歸零 */ } else hits = 0;
+      if (t && hits >= 2 && !paused) capture(v, w, h, r.exp);
+      else if (!paused) st.textContent = '掃描中… 目標：' + parseTargets($('targets').value).map(x => x.label).join('、') + (r.exp ? '｜看到 ' + fmtDate(r.exp) : '') + (aiReady() ? '｜AI 開啟' : '');
+    } catch (e) { st.textContent = '辨識出錯：' + e.message; }
+    busy = false;
+  }
+  setTimeout(loop, 250);
+}
+
+$('start').onclick = async () => {
+  try { await initOCR(); }
+  catch (e) { st.textContent = '辨識模型載入失敗（請用手機瀏覽器開 https 網址）：' + e.message; return; }
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 } } });
+    v.srcObject = s; await v.play();
+    running = true; $('start').disabled = true; $('askai').disabled = false; loop();
+  } catch (e) { st.textContent = '無法開啟相機：' + e.message; }
+};
+
+$('resume').onclick = () => {
+  paused = false; hits = 0; lastKey = '';
+  fz.style.display = 'none'; cam.classList.remove('hit');
+  $('resume').disabled = true;
+};
+
+$('upload').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = await createImageBitmap(f);
+  aiMsg = localMsg = '';
+  if (aiReady()) {
+    st.textContent = 'AI 看照片中…';
+    try {
+      const r = await askAI(snap(img, 0, 0, img.width, img.height, 1600));
+      aiMsg = aiText(r); showRaw();
+      if (matchTarget(r.exp, parseTargets($('targets').value))) { capture(img, img.width, img.height, r.exp, 'AI'); e.target.value = ''; return; }
+    } catch (err) { aiMsg = aiError(err); showRaw(); }
+  }
+  try { await initOCR(); } catch (err) { st.textContent = '辨識模型載入失敗：' + err.message; return; }
+  const out = [];
+  for (const mode of MODES) {
+    st.textContent = '辨識照片中…（' + (out.length + 1) + '/' + MODES.length + '）';
+    const r = await read(img, 0, 0, img.width, img.height, mode);
+    out.push(r);
+    const t = matchTarget(r.exp, parseTargets($('targets').value));
+    if (t) { localMsg = describe(r); showRaw(); capture(img, img.width, img.height, r.exp); e.target.value = ''; return; }
+  }
+  localMsg = out.map(describe).join('\n\n'); showRaw();
+  st.textContent = '照片裡沒有找到目標年份的有效日期';
+  e.target.value = '';
+};
+}
+</script>
+</body>
+</html>
