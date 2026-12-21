@@ -27,8 +27,17 @@ button.main{background:var(--acc);color:#fff;font-weight:700}
 button.sm{flex:none;min-height:40px;padding:0 14px;font-size:14px}
 #raw{font-size:13px;opacity:.7;word-break:break-all;min-height:1.5em;white-space:pre-wrap}
 #shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
-#shots figure{margin:0}#shots img{width:100%;border-radius:8px}
-#shots figcaption{font-size:13px}
+#shots figure{margin:0;border:3px solid transparent;border-radius:11px;overflow:hidden;background:#1c1c1c}
+#shots img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}
+#shots figcaption{font-size:13px;padding:4px 6px}
+#shots .wait{opacity:.6}#shots .wait figcaption{color:#aaa}
+#shots .ok{border-color:var(--ok)}#shots .ok figcaption{background:var(--ok);color:#000;font-weight:700}
+#shots .other figcaption{color:#ffb347}
+#shots .none figcaption{color:#888}
+#sum{margin:0 0 8px}
+.flash{animation:fl .25s}@keyframes fl{from{filter:brightness(3)}}
+#lb{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;z-index:9}
+#lb img{max-width:100%;max-height:100%}
 .fmt{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 .fmt input{width:22px;height:22px;flex:none}
 .fmt b{font-family:ui-monospace,monospace;font-weight:600}
@@ -41,21 +50,22 @@ button.sm{flex:none;min-height:40px;padding:0 14px;font-size:14px}
 </style>
 </head>
 <body>
-<header><h1>有效日期掃描器</h1><div class="hint">把有效日期對準框內，掃到目標年份會自動停住並拍下來</div></header>
+<header><h1>有效日期掃描器</h1><div class="hint">把有效日期對準框內按「拍照」（或點畫面），可以一直拍下一個，後台會自己找日期</div></header>
 <div class="cam" id="cam">
   <video id="v" playsinline muted></video>
   <canvas id="freeze"></canvas>
   <div class="box"></div>
-  <div id="status">點「開始掃描」</div>
+  <div id="status">點「開啟相機」</div>
 </div>
 <main>
+  <div class="row" style="margin-top:0">
+    <button class="main" id="start">開啟相機</button>
+    <button id="resume" hidden>繼續掃描</button>
+  </div>
+  <div class="row"><button id="upload">從相簿選照片（可多選）</button><input type="file" id="file" accept="image/*" multiple hidden></div>
   <label for="targets">目標年份（逗號分隔，可寫年月，如 2026, 2027, 2026-03）</label>
   <input type="text" id="targets" value="2026, 2027">
-  <div class="row">
-    <button class="main" id="start">開始掃描</button>
-    <button id="resume" disabled>繼續掃描</button>
-  </div>
-  <div class="row"><button id="askai" disabled>AI 看這張</button><button id="upload">用照片測試</button><input type="file" id="file" accept="image/*" hidden></div>
+  <div class="row"><label class="chk"><input type="checkbox" id="auto"> 不用按拍照，邊看邊自動掃描（較慢、較耗電）</label></div>
   <p id="raw"></p>
 
   <section class="ai">
@@ -75,8 +85,14 @@ button.sm{flex:none;min-height:40px;padding:0 14px;font-size:14px}
     <p class="hint" id="gmsg"></p>
   </section>
 
-  <h2>已截取</h2>
+  <h2>照片</h2>
+  <p class="hint" id="sum"></p>
+  <div class="row" style="margin:0 0 10px">
+    <label class="chk"><input type="checkbox" id="onlyok"> 只顯示符合目標的</label>
+    <button class="sm" id="clear">全部清除</button>
+  </div>
   <div id="shots"><p class="hint">還沒有</p></div>
+  <div id="lb"><img alt=""></div>
 
   <h2>日期格式</h2>
   <p class="hint">Y＝年、M＝月、D＝日、MMM＝英文月份、YYY＝民國年。中間的符號代表任何分隔（. / - 空格）。標了 MFG／製造的日期會自動略過；沒標示時，取最晚的那個當有效日期。</p>
@@ -197,9 +213,8 @@ function dotPrep(g, w, h, r) {
 {
 const $ = id => document.getElementById(id);
 const v = $('v'), cam = $('cam'), st = $('status'), fz = $('freeze');
-const work = document.createElement('canvas');
 const MODES = ['plain', 'dot2', 'dot4'];
-let worker, running = false, paused = false, busy = false, hits = 0, lastKey = '', frame = 0;
+let worker, ocrP, running = false, paused = false, busy = false, hits = 0, lastKey = '', frame = 0;
 
 const store = {
   get(k, d) { try { const s = localStorage.getItem(k); return s ? JSON.parse(s) : d; } catch { return d; } },
@@ -237,14 +252,16 @@ $('addfmt').onclick = () => {
 };
 renderFormats();
 
-async function initOCR() {
-  if (worker) return;
-  st.textContent = '正在載入辨識模型…（第一次較慢）';
-  worker = await Tesseract.createWorker('eng');
-  await worker.setParameters({ tessedit_pageseg_mode: '11' });
+function initOCR() {
+  return ocrP ||= (async () => {
+    const w = await Tesseract.createWorker('eng');
+    await w.setParameters({ tessedit_pageseg_mode: '11' });
+    worker = w;
+  })().catch(e => { ocrP = null; throw e; });
 }
 
 function prep(src, sx, sy, sw, sh, mode) {
+  const work = document.createElement('canvas'); // 每次用新的，背景辨識和即時掃描才不會互相蓋掉
   const k = Math.min(2.5, 1100 / sw);
   work.width = Math.round(sw * k); work.height = Math.round(sh * k);
   const c = work.getContext('2d', { willReadFrequently: true });
@@ -273,19 +290,97 @@ function describe(r) {
   return s;
 }
 
+// ---------- 照片卡片 ----------
+const cards = [];
+const targets = () => parseTargets($('targets').value);
+function addCard(src, w, h) {
+  if ($('shots').querySelector('p')) $('shots').innerHTML = '';
+  const fig = document.createElement('figure'); fig.className = 'wait';
+  const img = new Image(); img.src = snap(src, 0, 0, w, h, 1280).toDataURL('image/jpeg', .8);
+  img.onclick = () => { $('lb').querySelector('img').src = img.src; $('lb').style.display = 'flex'; };
+  const cap = document.createElement('figcaption'); cap.textContent = '排隊中…';
+  fig.append(img, cap); $('shots').prepend(fig);
+  const c = { fig, cap, state: 'wait', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) };
+  cards.push(c); summary(); return c;
+}
+function setCard(c, exp, who, note = '') {
+  Object.assign(c, { exp, who, note });
+  const t = matchTarget(exp, targets());
+  c.state = t ? 'ok' : exp ? 'other' : 'none';
+  c.fig.className = c.state;
+  c.cap.textContent = (exp ? fmtDate(exp) + (t ? ' ✓' : '') : note || '沒找到日期') + ' · ' + who + ' · ' + c.time;
+  if (t) navigator.vibrate?.(150);
+  summary();
+}
+function summary() {
+  const n = s => cards.filter(c => c.state === s).length;
+  $('sum').textContent = cards.length ? '共 ' + cards.length + ' 張｜符合 ' + n('ok') + '｜其他日期 ' + n('other') + '｜沒找到 ' + n('none') + (n('wait') ? '｜辨識中 ' + n('wait') : '') : '';
+  for (const c of cards) c.fig.hidden = $('onlyok').checked && (c.state === 'other' || c.state === 'none');
+  if (running && !$('auto').checked && !paused)
+    st.textContent = cards.length ? '已拍 ' + cards.length + ' 張' + (n('wait') ? '，後台辨識中 ' + n('wait') + ' 張' : '，全部辨識完') + '｜符合 ' + n('ok') : '對準日期按「拍照」';
+}
+$('onlyok').onchange = summary;
+$('clear').onclick = () => {
+  if (queue.length && !confirm('還有照片在辨識，確定全部清除？')) return;
+  queue.length = 0; cards.length = 0; $('shots').innerHTML = '<p class="hint">還沒有</p>'; summary();
+};
+$('lb').onclick = () => { $('lb').style.display = 'none'; };
+
+// ---------- 拍照後丟進背景佇列 ----------
+const queue = []; let pumping = false, aiBlock = 0;
+function enqueue(src, w, h) {
+  const full = snap(src, 0, 0, w, h, 2000); // 先複製一份，相機畫面繼續動也沒關係
+  queue.push({ full, card: addCard(full, full.width, full.height) });
+  pump();
+}
+async function pump() {
+  if (pumping) return; pumping = true;
+  while (queue.length) {
+    const j = queue[0];
+    try { await processJob(j); } catch (e) { setCard(j.card, null, '本機', '辨識出錯'); }
+    if (queue[0] === j) queue.shift();
+  }
+  pumping = false;
+}
+async function processJob({ full, card }) {
+  if (!cards.includes(card)) return;
+  const w = full.width, h = full.height;
+  card.cap.textContent = '辨識中…';
+  let note = '';
+  if (aiReady() && Date.now() >= aiBlock) {
+    try {
+      const r = await askAI(snap(full, 0, 0, w, h, 1600));
+      if (r.exp) return setCard(card, r.exp, 'AI');
+      if (r.kind === 'mfg') note = '只看到製造日期';
+    } catch (e) { aiError(e); }
+  }
+  try { await initOCR(); } catch (e) { return setCard(card, null, '本機', '辨識模型載入失敗'); }
+  // 先看取景框附近那一條（快），找不到再看整張
+  for (const [sx, sy, sw, sh] of [[0, h * .3, w, h * .4], [0, 0, w, h]])
+    for (const mode of MODES) {
+      const r = await read(full, sx, sy, sw, sh, mode);
+      if (r.exp) return setCard(card, r.exp, '本機');
+      if (r.dates.length) note = '只看到製造日期';
+    }
+  setCard(card, null, '本機', note);
+}
+$('targets').addEventListener('input', () => { for (const c of cards) if (c.state !== 'wait') setCard(c, c.exp, c.who, c.note); });
+
+function shoot() {
+  if (!v.videoWidth) return;
+  enqueue(v, v.videoWidth, v.videoHeight);
+  cam.classList.remove('flash'); void cam.offsetWidth; cam.classList.add('flash');
+  navigator.vibrate?.(30);
+}
+
 function capture(src, w, h, exp, who = '本機') {
   fz.width = w; fz.height = h;
   fz.getContext('2d').drawImage(src, 0, 0, w, h);
   fz.style.display = 'block'; cam.classList.add('hit');
-  st.textContent = '找到了（' + who + '）：有效日期 ' + fmtDate(exp);
-  if ($('shots').querySelector('p')) $('shots').innerHTML = '';
-  const f = document.createElement('figure');
-  const img = new Image(); img.src = fz.toDataURL('image/jpeg', .85);
-  const cap = document.createElement('figcaption');
-  cap.textContent = fmtDate(exp) + ' · ' + who + ' · ' + new Date().toLocaleTimeString();
-  f.append(img, cap); $('shots').prepend(f);
+  st.textContent = '找到了（' + who + '）：有效日期 ' + fmtDate(exp) + '｜點畫面繼續';
+  setCard(addCard(src, w, h), exp, who);
   navigator.vibrate?.(200);
-  paused = true; $('resume').disabled = false;
+  paused = true; $('resume').hidden = false;
 }
 
 // ---------- AI 辨識（Google Gemini）----------
@@ -376,7 +471,7 @@ async function askAI(canvas) {
 }
 const aiText = r => 'AI：' + (r.exp ? '有效日期 ' + fmtDate(r.exp) : r.kind === 'mfg' ? '只看到製造日期' : '沒看到日期') + (r.raw ? '（原文：' + r.raw + '）' : '');
 function aiError(e) {
-  if (e.status === 429) { aiNext = Date.now() + 30000; return 'AI：免費額度暫時用完，30 秒後再試'; }
+  if (e.status === 429) { aiNext = aiBlock = Date.now() + 30000; return 'AI：免費額度暫時用完，30 秒後再試'; }
   return 'AI 出錯：' + e.message;
 }
 
@@ -399,72 +494,59 @@ async function aiTick(manual) {
   aiBusy = false; showRaw();
 }
 
-$('askai').onclick = () => {
-  if (!key()) { st.textContent = '請先在下方「AI 辨識」填 Gemini 金鑰'; $('gkey').focus(); return; }
-  aiTick(true);
-};
+const auto = () => $('auto').checked;
+$('auto').checked = store.get('auto', false);
 
 async function loop() {
   if (!running) return;
-  if (aiReady()) aiTick(false);
-  if (!paused && !busy && v.videoWidth) {
+  // 自動掃描模式才在背景一直讀畫面；拍照模式只靠佇列，速度留給拍下來的照片
+  if (auto() && aiReady()) aiTick(false);
+  if (auto() && worker && !pumping && !paused && !busy && v.videoWidth) {
     busy = true;
     try {
       const w = v.videoWidth, h = v.videoHeight, mode = MODES[frame++ % MODES.length];
       const r = await read(v, w * .1, h * .4, w * .8, h * .2, mode);
       localMsg = describe(r); showRaw();
-      const t = matchTarget(r.exp, parseTargets($('targets').value));
+      const t = matchTarget(r.exp, targets());
       const key = r.exp ? fmtDate(r.exp) : '';
       // 連續 2 次讀到同一個有效日期才算數（不同處理模式交替，等於互相確認）
       if (t) { hits = key === lastKey ? hits + 1 : 1; lastKey = key; } else if (!r.exp) { /* 這次沒讀到，不歸零 */ } else hits = 0;
-      if (t && hits >= 2 && !paused) capture(v, w, h, r.exp);
-      else if (!paused) st.textContent = '掃描中… 目標：' + parseTargets($('targets').value).map(x => x.label).join('、') + (r.exp ? '｜看到 ' + fmtDate(r.exp) : '') + (aiReady() ? '｜AI 開啟' : '');
+      if (t && hits >= 2 && !paused && auto()) capture(v, w, h, r.exp);
+      else if (!paused && auto()) st.textContent = '自動掃描中… 目標：' + targets().map(x => x.label).join('、') + (r.exp ? '｜看到 ' + fmtDate(r.exp) : '') + (aiReady() ? '｜AI 開啟' : '');
     } catch (e) { st.textContent = '辨識出錯：' + e.message; }
     busy = false;
   }
   setTimeout(loop, 250);
 }
 
+function resume() {
+  paused = false; hits = 0; lastKey = '';
+  fz.style.display = 'none'; cam.classList.remove('hit');
+  $('resume').hidden = true; summary();
+}
+$('resume').onclick = resume;
+$('auto').onchange = () => {
+  store.set('auto', auto());
+  if (auto()) { initOCR().catch(() => {}); st.textContent = '自動掃描中…'; } else { resume(); localMsg = aiMsg = ''; showRaw(); }
+};
+
 $('start').onclick = async () => {
-  try { await initOCR(); }
-  catch (e) { st.textContent = '辨識模型載入失敗（請用手機瀏覽器開 https 網址）：' + e.message; return; }
+  if (running) { if (paused) resume(); else shoot(); return; }
+  initOCR().catch(e => { st.textContent = '辨識模型載入失敗（請用手機瀏覽器開 https 網址）：' + e.message; });
   try {
     const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 } } });
     v.srcObject = s; await v.play();
-    running = true; $('start').disabled = true; $('askai').disabled = false; loop();
+    running = true; $('start').textContent = '📷 拍照'; summary(); loop();
   } catch (e) { st.textContent = '無法開啟相機：' + e.message; }
 };
-
-$('resume').onclick = () => {
-  paused = false; hits = 0; lastKey = '';
-  fz.style.display = 'none'; cam.classList.remove('hit');
-  $('resume').disabled = true;
-};
+cam.onclick = () => { if (running) $('start').onclick(); };
 
 $('upload').onclick = () => $('file').click();
 $('file').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
-  const img = await createImageBitmap(f);
-  aiMsg = localMsg = '';
-  if (aiReady()) {
-    st.textContent = 'AI 看照片中…';
-    try {
-      const r = await askAI(snap(img, 0, 0, img.width, img.height, 1600));
-      aiMsg = aiText(r); showRaw();
-      if (matchTarget(r.exp, parseTargets($('targets').value))) { capture(img, img.width, img.height, r.exp, 'AI'); e.target.value = ''; return; }
-    } catch (err) { aiMsg = aiError(err); showRaw(); }
+  for (const f of e.target.files) {
+    try { const img = await createImageBitmap(f); enqueue(img, img.width, img.height); img.close?.(); }
+    catch { st.textContent = '有照片讀不出來：' + f.name; }
   }
-  try { await initOCR(); } catch (err) { st.textContent = '辨識模型載入失敗：' + err.message; return; }
-  const out = [];
-  for (const mode of MODES) {
-    st.textContent = '辨識照片中…（' + (out.length + 1) + '/' + MODES.length + '）';
-    const r = await read(img, 0, 0, img.width, img.height, mode);
-    out.push(r);
-    const t = matchTarget(r.exp, parseTargets($('targets').value));
-    if (t) { localMsg = describe(r); showRaw(); capture(img, img.width, img.height, r.exp); e.target.value = ''; return; }
-  }
-  localMsg = out.map(describe).join('\n\n'); showRaw();
-  st.textContent = '照片裡沒有找到目標年份的有效日期';
   e.target.value = '';
 };
 }
